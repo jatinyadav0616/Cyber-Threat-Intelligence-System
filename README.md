@@ -20,7 +20,7 @@ Built by [Jatin Yadav](https://www.linkedin.com/in/jatin-yadav-72612b257/)
 
 CTIS is a full-stack **Cyber Threat Intelligence System** that monitors network traffic in real time, classifies threats using Machine Learning, scores attacker IPs by risk level, detects coordinated attack campaigns, and auto-generates professional Threat Intelligence Reports — just like a real Security Operations Center (SOC).
 
-> 💡 This project combines **Supervised ML + Unsupervised Anomaly Detection** to create a dual-layer AI security engine.
+
 
 ---
 

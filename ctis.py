@@ -1,453 +1,509 @@
+from pathlib import Path
+
+code = r'''#!/usr/bin/env python3
 """
-╔══════════════════════════════════════════════════════════════════════════╗
-║         AI-POWERED CYBER THREAT INTELLIGENCE SYSTEM (CTIS)              ║
-║         Developer  : Jatin Yadav                                         ║
-║         University : Shri Vishwakarma Skill University, Palwal, Haryana  ║
-║         Stack      : Python · Scikit-learn · Pandas · NumPy · Rich UI    ║
-║         Purpose    : Threat Detection · Risk Scoring · Intel Reports     ║
-╚══════════════════════════════════════════════════════════════════════════╝
+CTIS - Cyber Threat Intelligence System
+Terminal-based educational prototype.
 
-  WHAT THIS SYSTEM DOES:
-  ─────────────────────
-  1. Ingests simulated network + system event logs
-  2. AI engine classifies each event into threat categories
-  3. Assigns real-time Risk Score (0–100) to every IP / entity
-  4. Detects attack campaigns by correlating multiple events
-  5. Generates a full Threat Intelligence Report (TIR)
-  6. Simulates a live SOC (Security Operations Center) dashboard
+Models:
+  1. Random Forest: classifies known threat patterns.
+  2. Isolation Forest: flags unusual network behaviour.
 
-  THREAT CATEGORIES DETECTED:
-  ────────────────────────────
-  • Brute Force Attack       • SQL Injection
-  • DDoS / DoS               • Malware C2 Beacon
-  • Port Scan / Recon        • Data Exfiltration
-  • Privilege Escalation     • Zero-Day Exploit Attempt
+Default mode uses SYNTHETIC data. It does not monitor a live network.
 """
 
-import numpy as np
-import pandas as pd
+from __future__ import annotations
+
+import csv
 import random
-import time
-import hashlib
+import sys
 from datetime import datetime, timedelta
-from sklearn.ensemble import IsolationForest, RandomForestClassifier
-from sklearn.preprocessing import LabelEncoder, StandardScaler
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report, accuracy_score
-from collections import defaultdict
-import warnings
-warnings.filterwarnings('ignore')
+from pathlib import Path
 
-# ══════════════════════════════════════════════════════════════════
-#  TERMINAL COLORS
-# ══════════════════════════════════════════════════════════════════
-class C:
-    RED    = '\033[91m'
-    GREEN  = '\033[92m'
-    YELLOW = '\033[93m'
-    BLUE   = '\033[94m'
-    PURPLE = '\033[95m'
-    CYAN   = '\033[96m'
-    WHITE  = '\033[97m'
-    BOLD   = '\033[1m'
-    DIM    = '\033[2m'
-    RESET  = '\033[0m'
+try:
+    import numpy as np
+    import pandas as pd
+    from sklearn.ensemble import IsolationForest, RandomForestClassifier
+    from sklearn.metrics import accuracy_score, classification_report
+    from sklearn.model_selection import train_test_split
+    from sklearn.preprocessing import StandardScaler
+    from rich import box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.progress import track
+    from rich.table import Table
+    from rich.text import Text
+except ImportError as exc:
+    print(f"\nMissing dependency: {exc.name}")
+    print("Install dependencies with: python -m pip install -r requirements.txt\n")
+    sys.exit(1)
 
-def banner():
-    print(f"""
-{C.CYAN}{C.BOLD}
-  ██████╗████████╗██╗███████╗
- ██╔════╝╚══██╔══╝██║██╔════╝
- ██║        ██║   ██║███████╗
- ██║        ██║   ██║╚════██║
- ╚██████╗   ██║   ██║███████║
-  ╚═════╝   ╚═╝   ╚═╝╚══════╝
-{C.RESET}
-{C.BOLD}  Cyber Threat Intelligence System  v1.0{C.RESET}
-{C.DIM}  Jatin Yadav | SVSU Palwal | Python + AI{C.RESET}
-{C.DIM}  ─────────────────────────────────────{C.RESET}
-""")
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 1 — SYNTHETIC LOG GENERATION
-# ══════════════════════════════════════════════════════════════════
+# ------------------------------ CONFIG ----------------------------------
 
-THREAT_TYPES = [
-    "brute_force", "sql_injection", "ddos", "malware_c2",
-    "port_scan", "data_exfil", "privilege_esc", "zero_day", "normal"
+APP_NAME = "CTIS"
+VERSION = "2.0"
+OUTPUT_DIR = Path("reports")
+OUTPUT_DIR.mkdir(exist_ok=True)
+console = Console()
+
+THREATS = [
+    "normal",
+    "brute_force",
+    "ddos",
+    "sql_injection",
+    "malware_c2",
+    "port_scan",
+    "data_exfiltration",
+    "privilege_escalation",
+    "zero_day",
 ]
 
-SERVICES = ["SSH", "HTTP", "HTTPS", "FTP", "SMTP", "RDP", "DNS", "TELNET", "MYSQL"]
-COUNTRIES = ["India", "China", "Russia", "USA", "Unknown", "Germany", "Brazil", "Iran"]
+RISK = {
+    "normal": 5,
+    "port_scan": 40,
+    "sql_injection": 60,
+    "brute_force": 65,
+    "ddos": 70,
+    "malware_c2": 80,
+    "privilege_escalation": 85,
+    "data_exfiltration": 90,
+    "zero_day": 95,
+}
 
-def random_ip(malicious=False):
+SERVICES = ["SSH", "HTTP", "HTTPS", "FTP", "DNS", "SMTP", "RDP", "MYSQL"]
+COUNTRIES = ["India", "USA", "China", "Russia", "Germany", "Brazil", "Unknown"]
+NUMERIC_FEATURES = [
+    "dst_port", "bytes_sent", "bytes_received", "duration",
+    "failed_logins", "packet_count", "encrypted",
+]
+CATEGORICAL_FEATURES = ["service", "protocol", "country"]
+FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+
+
+# ------------------------------ UI --------------------------------------
+
+def banner() -> None:
+    console.clear()
+    title = Text()
+    title.append("  ██████╗████████╗██╗███████╗\n", style="bold cyan")
+    title.append(" ██╔════╝╚══██╔══╝██║██╔════╝\n", style="bold cyan")
+    title.append(" ██║        ██║   ██║███████╗\n", style="bold cyan")
+    title.append(" ██║        ██║   ██║╚════██║\n", style="bold cyan")
+    title.append(" ╚██████╗   ██║   ██║███████║\n", style="bold cyan")
+    title.append("  ╚═════╝   ╚═╝   ╚═╝╚══════╝\n", style="bold cyan")
+    title.append("\n  CYBER THREAT INTELLIGENCE SYSTEM", style="bold white")
+    title.append(f"\n  AI-powered threat analytics  |  v{VERSION}", style="dim")
+    console.print(Panel(title, border_style="bright_cyan", box=box.DOUBLE))
+    console.print(
+        "[dim]Educational prototype • Synthetic/user-provided data • Not a live IDS[/dim]\n"
+    )
+
+
+def section(title: str) -> None:
+    console.print(f"\n[bold bright_cyan]━━━ {title.upper()} ━━━[/bold bright_cyan]")
+
+
+def pause() -> None:
+    console.input("\n[dim]Press Enter to return to the main menu...[/dim]")
+
+
+def status(message: str, style: str = "green") -> None:
+    console.print(f"[{style}]●[/{style}] {message}")
+
+
+# -------------------------- DATA GENERATION -----------------------------
+
+def ip_address(malicious: bool) -> str:
     if malicious:
-        suspicious_ranges = ["185.220", "45.155", "192.42", "198.98", "23.129"]
-        prefix = random.choice(suspicious_ranges)
-        return f"{prefix}.{random.randint(1,255)}.{random.randint(1,255)}"
-    return f"{random.randint(10,192)}.{random.randint(0,255)}.{random.randint(0,255)}.{random.randint(1,254)}"
+        prefix = random.choice(["185.220", "45.155", "192.42", "198.98", "23.129"])
+        return f"{prefix}.{random.randint(1, 254)}.{random.randint(1, 254)}"
+    return f"10.{random.randint(0, 255)}.{random.randint(0, 255)}.{random.randint(1, 254)}"
 
-def generate_logs(n=3000):
-    logs = []
-    base_time = datetime.now() - timedelta(hours=24)
 
-    threat_profiles = {
-        "brute_force":    dict(failed_logins=(10,200), bytes_sent=(100,500),   bytes_recv=(50,200),   duration=(1,30),   port=[22,3389,21]),
-        "sql_injection":  dict(failed_logins=(0,2),   bytes_sent=(500,5000),  bytes_recv=(100,2000), duration=(1,10),   port=[80,443,3306]),
-        "ddos":           dict(failed_logins=(0,1),   bytes_sent=(10000,100000), bytes_recv=(0,100), duration=(0,2),    port=[80,443,53]),
-        "malware_c2":     dict(failed_logins=(0,1),   bytes_sent=(200,2000),  bytes_recv=(500,5000), duration=(60,600), port=[443,8080,4444]),
-        "port_scan":      dict(failed_logins=(0,1),   bytes_sent=(40,200),    bytes_recv=(0,100),    duration=(0,1),    port=list(range(20,1025))),
-        "data_exfil":     dict(failed_logins=(0,1),   bytes_sent=(50000,500000), bytes_recv=(100,500), duration=(30,300), port=[443,80,21]),
-        "privilege_esc":  dict(failed_logins=(1,5),   bytes_sent=(100,1000),  bytes_recv=(200,2000), duration=(5,60),   port=[22,80,445]),
-        "zero_day":       dict(failed_logins=(0,3),   bytes_sent=(300,3000),  bytes_recv=(300,3000), duration=(1,20),   port=[80,443,8443]),
-        "normal":         dict(failed_logins=(0,1),   bytes_sent=(100,10000), bytes_recv=(100,10000),duration=(1,300),  port=[80,443,22,53]),
+def generate_dataset(rows: int = 2500, seed: int = 42) -> pd.DataFrame:
+    random.seed(seed)
+    np.random.seed(seed)
+
+    # Feature patterns are synthetic and intended only for demonstrating the pipeline.
+    profiles = {
+        "normal":                 (100, 12000, 100, 12000, 1, 300, 0, 1, [22, 53, 80, 443]),
+        "brute_force":            (100, 800, 50, 500, 1, 30, 10, 200, [22, 3389, 21]),
+        "ddos":                   (10000, 100000, 0, 200, 0, 3, 0, 1, [80, 443, 53]),
+        "sql_injection":          (500, 7000, 100, 2500, 1, 15, 0, 2, [80, 443, 3306]),
+        "malware_c2":             (200, 2500, 500, 7000, 30, 600, 0, 2, [443, 8080, 4444]),
+        "port_scan":              (40, 300, 0, 200, 0, 2, 0, 1, [21, 22, 23, 80, 443, 445]),
+        "data_exfiltration":      (50000, 500000, 100, 900, 30, 300, 0, 2, [443, 80, 21]),
+        "privilege_escalation":   (100, 1500, 200, 3000, 5, 80, 1, 8, [22, 445, 3389]),
+        "zero_day":               (300, 5000, 300, 5000, 1, 25, 0, 3, [80, 443, 8443]),
     }
+    weights = [0.30, 0.10, 0.10, 0.10, 0.10, 0.10, 0.07, 0.07, 0.06]
+    start = datetime.now() - timedelta(hours=24)
+    records = []
 
-    weights = [0.10, 0.10, 0.10, 0.10, 0.10, 0.08, 0.07, 0.05, 0.30]
-
-    for i in range(n):
-        threat = random.choices(THREAT_TYPES, weights=weights)[0]
-        p = threat_profiles[threat]
-        is_malicious = threat != "normal"
-        src_ip = random_ip(malicious=is_malicious)
-        dst_ip = random_ip(malicious=False)
-        ts = base_time + timedelta(seconds=random.randint(0, 86400))
-
-        logs.append({
-            "timestamp":      ts.strftime("%Y-%m-%d %H:%M:%S"),
-            "src_ip":         src_ip,
-            "dst_ip":         dst_ip,
-            "src_port":       random.randint(1024, 65535),
-            "dst_port":       random.choice(p["port"]),
-            "service":        random.choice(SERVICES),
-            "protocol":       random.choice(["TCP", "UDP", "ICMP"]),
-            "bytes_sent":     random.randint(*p["bytes_sent"]),
-            "bytes_recv":     random.randint(*p["bytes_recv"]),
-            "duration_sec":   random.randint(*p["duration"]),
-            "failed_logins":  random.randint(*p["failed_logins"]),
-            "country":        random.choice(COUNTRIES),
-            "is_encrypted":   random.choice([0, 1]),
-            "packet_count":   random.randint(1, 500),
-            "label":          threat
+    for _ in range(rows):
+        label = random.choices(THREATS, weights=weights, k=1)[0]
+        sent_min, sent_max, recv_min, recv_max, dur_min, dur_max, fail_min, fail_max, ports = profiles[label]
+        malicious = label != "normal"
+        records.append({
+            "timestamp": start + timedelta(seconds=random.randint(0, 86400)),
+            "src_ip": ip_address(malicious),
+            "dst_ip": ip_address(False),
+            "dst_port": random.choice(ports),
+            "bytes_sent": random.randint(sent_min, sent_max),
+            "bytes_received": random.randint(recv_min, recv_max),
+            "duration": random.randint(dur_min, dur_max),
+            "failed_logins": random.randint(fail_min, fail_max),
+            "packet_count": random.randint(1, 600),
+            "encrypted": random.randint(0, 1),
+            "service": random.choice(SERVICES),
+            "protocol": random.choice(["TCP", "UDP", "ICMP"]),
+            "country": random.choice(COUNTRIES),
+            "label": label,
         })
 
-    return pd.DataFrame(logs)
+    return pd.DataFrame(records)
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 2 — RISK SCORING ENGINE
-# ══════════════════════════════════════════════════════════════════
 
-RISK_WEIGHTS = {
-    "zero_day":      95,
-    "data_exfil":    90,
-    "privilege_esc": 85,
-    "malware_c2":    80,
-    "ddos":          70,
-    "brute_force":   65,
-    "sql_injection": 60,
-    "port_scan":     40,
-    "normal":        5
-}
+# --------------------------- ML PIPELINE --------------------------------
 
-THREAT_COLORS = {
-    "zero_day":      C.RED + C.BOLD,
-    "data_exfil":    C.RED + C.BOLD,
-    "privilege_esc": C.RED,
-    "malware_c2":    C.RED,
-    "ddos":          C.YELLOW + C.BOLD,
-    "brute_force":   C.YELLOW,
-    "sql_injection": C.YELLOW,
-    "port_scan":     C.CYAN,
-    "normal":        C.GREEN
-}
+def prepare_data(df: pd.DataFrame) -> pd.DataFrame:
+    required = FEATURES + ["label", "src_ip"]
+    missing = [col for col in required if col not in df.columns]
+    if missing:
+        raise ValueError("CSV is missing required columns: " + ", ".join(missing))
 
-def risk_label(score):
-    if score >= 80: return f"{C.RED}{C.BOLD}CRITICAL{C.RESET}"
-    if score >= 60: return f"{C.RED}HIGH{C.RESET}"
-    if score >= 40: return f"{C.YELLOW}MEDIUM{C.RESET}"
-    if score >= 20: return f"{C.CYAN}LOW{C.RESET}"
-    return f"{C.GREEN}SAFE{C.RESET}"
+    work = df.copy()
+    for col in NUMERIC_FEATURES:
+        work[col] = pd.to_numeric(work[col], errors="coerce").fillna(0)
+    for col in CATEGORICAL_FEATURES:
+        work[col] = work[col].fillna("Unknown").astype(str)
+    work["label"] = work["label"].fillna("normal").astype(str)
+    work["src_ip"] = work["src_ip"].fillna("Unknown").astype(str)
+    return work
 
-def compute_ip_risk(df):
-    """Aggregate risk score per source IP."""
-    ip_risk = defaultdict(lambda: {"score": 0, "events": 0, "threats": set(), "country": "Unknown"})
-    for _, row in df.iterrows():
-        threat = row["predicted_label"] if "predicted_label" in row else row["label"]
-        base   = RISK_WEIGHTS.get(threat, 5)
-        bonus  = min(row["failed_logins"] * 2, 20)
-        exfil_bonus = 15 if row["bytes_sent"] > 50000 else 0
-        score  = min(base + bonus + exfil_bonus, 100)
-        ip     = row["src_ip"]
-        ip_risk[ip]["score"]   = max(ip_risk[ip]["score"], score)
-        ip_risk[ip]["events"] += 1
-        ip_risk[ip]["threats"].add(threat)
-        ip_risk[ip]["country"] = row["country"]
-    return ip_risk
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 3 — ANOMALY DETECTION (UNSUPERVISED)
-# ══════════════════════════════════════════════════════════════════
+def train_and_analyse(df: pd.DataFrame):
+    work = prepare_data(df)
 
-def run_anomaly_detection(df):
-    features = ["bytes_sent", "bytes_recv", "duration_sec", "failed_logins", "packet_count"]
-    X = df[features].values
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    iso = IsolationForest(contamination=0.15, random_state=42, n_jobs=-1)
-    preds = iso.fit_predict(X_scaled)
-    df["anomaly"] = (preds == -1).astype(int)
-    n_anomalies = df["anomaly"].sum()
-    return df, n_anomalies
+    # Unsupervised anomaly detection.
+    anomaly_scaler = StandardScaler()
+    anomaly_x = anomaly_scaler.fit_transform(work[NUMERIC_FEATURES])
+    anomaly_model = IsolationForest(
+        n_estimators=150, contamination=0.10, random_state=42
+    )
+    work["anomaly"] = (anomaly_model.fit_predict(anomaly_x) == -1).astype(int)
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 4 — SUPERVISED CLASSIFIER
-# ══════════════════════════════════════════════════════════════════
+    # Supervised threat classification.
+    encoded_x = pd.get_dummies(work[FEATURES], columns=CATEGORICAL_FEATURES)
+    y = work["label"]
 
-def train_classifier(df):
-    le_svc  = LabelEncoder()
-    le_proto= LabelEncoder()
-    le_ctry = LabelEncoder()
-    le_lbl  = LabelEncoder()
+    if y.nunique() < 2:
+        raise ValueError("The dataset must contain at least two different label classes.")
 
-    df2 = df.copy()
-    df2["service_enc"]  = le_svc.fit_transform(df2["service"])
-    df2["protocol_enc"] = le_proto.fit_transform(df2["protocol"])
-    df2["country_enc"]  = le_ctry.fit_transform(df2["country"])
-    df2["label_enc"]    = le_lbl.fit_transform(df2["label"])
+    x_train, x_test, y_train, y_test = train_test_split(
+        encoded_x, y, test_size=0.20, random_state=42, stratify=y
+    )
 
-    features = ["dst_port", "bytes_sent", "bytes_recv", "duration_sec",
-                "failed_logins", "is_encrypted", "packet_count",
-                "service_enc", "protocol_enc", "country_enc", "anomaly"]
+    model = RandomForestClassifier(
+        n_estimators=180,
+        max_depth=18,
+        min_samples_leaf=2,
+        class_weight="balanced",
+        random_state=42,
+        n_jobs=-1,
+    )
+    model.fit(x_train, y_train)
+    predictions = model.predict(x_test)
+    accuracy = accuracy_score(y_test, predictions)
 
-    X = df2[features].values
-    y = df2["label_enc"].values
+    work["predicted_threat"] = model.predict(encoded_x)
+    work["risk_score"] = work["predicted_threat"].map(RISK).fillna(10).astype(int)
+    work["risk_score"] += np.where(work["failed_logins"] > 10, 5, 0)
+    work["risk_score"] += np.where(work["bytes_sent"] > 50000, 5, 0)
+    work["risk_score"] = work["risk_score"].clip(0, 100)
 
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    X_train, X_test, y_train, y_test = train_test_split(X_scaled, y, test_size=0.2, random_state=42, stratify=y)
+    work["risk_level"] = pd.cut(
+        work["risk_score"],
+        bins=[-1, 19, 39, 59, 79, 100],
+        labels=["SAFE", "LOW", "MEDIUM", "HIGH", "CRITICAL"],
+    ).astype(str)
 
-    clf = RandomForestClassifier(n_estimators=150, max_depth=20, random_state=42, n_jobs=-1)
-    clf.fit(X_train, y_train)
+    return work, model, accuracy, y_test, predictions
 
-    y_pred = clf.predict(X_test)
-    acc = accuracy_score(y_test, y_pred)
-    report = classification_report(y_test, y_pred, target_names=le_lbl.classes_, output_dict=True)
 
-    # Predict on full dataset
-    X_all = scaler.transform(X)
-    df["predicted_label"] = le_lbl.inverse_transform(clf.predict(X_all))
+# ---------------------------- DASHBOARD ---------------------------------
 
-    return df, acc, report, clf, le_lbl
+def show_overview(df: pd.DataFrame, accuracy: float) -> None:
+    section("Security operations overview")
+    total = len(df)
+    threats = int((df["predicted_threat"] != "normal").sum())
+    anomalies = int(df["anomaly"].sum())
+    critical = int((df["risk_score"] >= 80).sum())
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 5 — CAMPAIGN DETECTION
-# ══════════════════════════════════════════════════════════════════
+    table = Table(box=box.ROUNDED, border_style="bright_cyan", title="CTIS LIVE ANALYTICS")
+    table.add_column("METRIC", style="cyan", min_width=25)
+    table.add_column("VALUE", style="bold white", justify="right")
+    table.add_row("Network events analysed", f"{total:,}")
+    table.add_row("Predicted threat events", f"{threats:,}")
+    table.add_row("Anomalies detected", f"{anomalies:,}")
+    table.add_row("Critical-risk events", f"{critical:,}")
+    table.add_row("Unique source IPs", f"{df['src_ip'].nunique():,}")
+    table.add_row("Random Forest test accuracy", f"{accuracy * 100:.2f}%")
+    console.print(table)
 
-def detect_campaigns(df):
-    """Detect coordinated attack campaigns from multiple IPs."""
-    campaigns = []
-    threat_groups = df[df["predicted_label"] != "normal"].groupby("predicted_label")
-
-    for threat, group in threat_groups:
-        unique_ips = group["src_ip"].nunique()
-        if unique_ips >= 3:
-            campaigns.append({
-                "type":       threat,
-                "src_ips":    unique_ips,
-                "events":     len(group),
-                "avg_bytes":  int(group["bytes_sent"].mean()),
-                "top_country":group["country"].mode()[0],
-                "severity":   risk_label(RISK_WEIGHTS.get(threat, 50))
-            })
-    return sorted(campaigns, key=lambda x: RISK_WEIGHTS.get(x["type"], 0), reverse=True)
-
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 6 — THREAT INTELLIGENCE REPORT GENERATOR
-# ══════════════════════════════════════════════════════════════════
-
-def generate_tir(df, ip_risk, campaigns, acc, report):
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    report_id = hashlib.md5(now.encode()).hexdigest()[:8].upper()
-
-    tir = f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║              THREAT INTELLIGENCE REPORT (TIR)                              ║
-║              Report ID : TIR-{report_id}                                      ║
-║              Generated : {now}                           ║
-║              Analyst   : AI Engine v1.0 | Jatin Yadav, SVSU               ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-
-1. EXECUTIVE SUMMARY
-───────────────────────────────────────────────────────────────────────────────
-   Total Events Analyzed  : {len(df):,}
-   Malicious Events       : {len(df[df['predicted_label'] != 'normal']):,} ({len(df[df['predicted_label'] != 'normal'])/len(df)*100:.1f}%)
-   Unique Attacker IPs    : {df[df['predicted_label'] != 'normal']['src_ip'].nunique()}
-   Active Campaigns       : {len(campaigns)}
-   AI Model Accuracy      : {acc*100:.2f}%
-   Analysis Period        : Last 24 Hours
-
-2. THREAT BREAKDOWN
-───────────────────────────────────────────────────────────────────────────────
-"""
-    threat_counts = df[df["predicted_label"] != "normal"]["predicted_label"].value_counts()
+    threat_counts = df["predicted_threat"].value_counts()
+    section("Threat distribution")
+    dist = Table(box=box.SIMPLE_HEAVY)
+    dist.add_column("THREAT TYPE", style="cyan")
+    dist.add_column("EVENTS", justify="right")
+    dist.add_column("SHARE", justify="right")
     for threat, count in threat_counts.items():
-        pct   = count / len(df) * 100
-        bar   = "█" * int(pct * 2)
-        score = RISK_WEIGHTS.get(threat, 0)
-        tir  += f"   {threat:<20} {count:>5} events  ({pct:4.1f}%)  Risk:{score:>3}  {bar}\n"
+        share = count / total * 100
+        style = "green" if threat == "normal" else "bold red"
+        dist.add_row(threat.replace("_", " ").upper(), f"{count:,}", f"{share:.1f}%", style=style)
+    console.print(dist)
 
-    tir += f"""
-3. TOP 10 HIGH-RISK IP ADDRESSES
-───────────────────────────────────────────────────────────────────────────────
-   {'IP Address':<20} {'Risk':>5}  {'Level':<10} {'Events':>7}  {'Country':<12}  Threats
-"""
-    sorted_ips = sorted(ip_risk.items(), key=lambda x: x[1]["score"], reverse=True)[:10]
-    for ip, data in sorted_ips:
-        threats = ", ".join(list(data["threats"])[:2])
-        tir += f"   {ip:<20} {data['score']:>5}  {data['score']:>3}/100   {data['events']:>6}  {data['country']:<12}  {threats}\n"
 
-    tir += f"""
-4. ATTACK CAMPAIGNS DETECTED
-───────────────────────────────────────────────────────────────────────────────
-"""
-    if campaigns:
-        for i, c in enumerate(campaigns, 1):
-            tir += f"""   Campaign #{i}: {c['type'].upper().replace('_',' ')}
-   ├── Participating IPs : {c['src_ips']}
-   ├── Total Events      : {c['events']}
-   ├── Avg Bytes Sent    : {c['avg_bytes']:,}
-   ├── Origin Country    : {c['top_country']}
-   └── Severity          : {c['type'].upper()} ({RISK_WEIGHTS.get(c['type'],0)}/100)\n\n"""
-    else:
-        tir += "   No coordinated campaigns detected.\n"
+def show_high_risk(df: pd.DataFrame) -> None:
+    section("High-risk IP investigation")
+    grouped = (
+        df.groupby("src_ip")
+        .agg(
+            max_risk=("risk_score", "max"),
+            events=("src_ip", "size"),
+            threat=("predicted_threat", lambda s: s.value_counts().index[0]),
+            anomalies=("anomaly", "sum"),
+        )
+        .reset_index()
+        .sort_values(["max_risk", "events"], ascending=False)
+    )
+    grouped = grouped[grouped["max_risk"] >= 60].head(20)
 
-    tir += f"""
-5. RECOMMENDATIONS
-───────────────────────────────────────────────────────────────────────────────
-   [CRITICAL] Block top 10 high-risk IPs at firewall immediately.
-   [HIGH]     Enable MFA on all SSH, RDP, and admin portals.
-   [HIGH]     Deploy WAF rules to counter SQL injection attempts.
-   [MEDIUM]   Increase log retention to 90 days for forensic analysis.
-   [MEDIUM]   Enable geo-blocking for high-risk origin countries.
-   [LOW]      Schedule penetration testing within next 30 days.
+    if grouped.empty:
+        status("No IPs crossed the high-risk threshold.", "green")
+        return
 
-6. AI MODEL PERFORMANCE
-───────────────────────────────────────────────────────────────────────────────
-   Algorithm    : Random Forest (150 estimators)
-   Accuracy     : {acc*100:.2f}%
-   Features     : 11 (network + behavioral)
-   Anomaly Det. : Isolation Forest (unsupervised layer)
+    table = Table(box=box.ROUNDED, border_style="red", title="TOP SUSPICIOUS SOURCE IPs")
+    table.add_column("SOURCE IP", style="cyan")
+    table.add_column("RISK", justify="right")
+    table.add_column("EVENTS", justify="right")
+    table.add_column("TOP PREDICTION")
+    table.add_column("ANOMALIES", justify="right")
+    for _, row in grouped.iterrows():
+        risk_style = "bold red" if row["max_risk"] >= 80 else "yellow"
+        table.add_row(
+            row["src_ip"],
+            f"[{risk_style}]{row['max_risk']}/100[/{risk_style}]",
+            str(row["events"]),
+            str(row["threat"]).replace("_", " ").upper(),
+            str(row["anomalies"]),
+        )
+    console.print(table)
 
-───────────────────────────────────────────────────────────────────────────────
-   END OF REPORT | TIR-{report_id} | CONFIDENTIAL — FOR AUTHORIZED USE ONLY
-───────────────────────────────────────────────────────────────────────────────
-"""
-    return tir
 
-# ══════════════════════════════════════════════════════════════════
-#  SECTION 7 — LIVE SOC DASHBOARD
-# ══════════════════════════════════════════════════════════════════
+def show_anomalies(df: pd.DataFrame) -> None:
+    section("Anomaly detection")
+    flagged = df[df["anomaly"] == 1].sort_values("risk_score", ascending=False).head(30)
+    if flagged.empty:
+        status("No anomalies flagged.")
+        return
 
-def live_soc_dashboard(df, ip_risk, duration=20):
-    threats_seen = list(df[df["predicted_label"] != "normal"]["src_ip"].unique())
-    normal_ips   = list(df[df["predicted_label"] == "normal"]["src_ip"].unique())
+    table = Table(box=box.SIMPLE_HEAVY, title="ISOLATION FOREST — FLAGGED EVENTS")
+    for col in ["src_ip", "dst_port", "bytes_sent", "failed_logins", "predicted_threat", "risk_score"]:
+        table.add_column(col.upper(), overflow="fold")
+    for _, row in flagged.iterrows():
+        table.add_row(
+            str(row["src_ip"]),
+            str(row["dst_port"]),
+            f"{int(row['bytes_sent']):,}",
+            str(row["failed_logins"]),
+            str(row["predicted_threat"]).upper(),
+            str(row["risk_score"]),
+        )
+    console.print(table)
+    console.print("[dim]Showing up to 30 highest-risk anomalies.[/dim]")
 
-    print(f"\n{C.BOLD}{C.CYAN}{'═'*75}{C.RESET}")
-    print(f"{C.BOLD}{C.CYAN}   🖥️  LIVE SOC DASHBOARD — REAL-TIME THREAT MONITOR{C.RESET}")
-    print(f"{C.BOLD}{C.CYAN}{'═'*75}{C.RESET}")
-    print(f"  {'TIME':<10} {'SRC IP':<20} {'DST PORT':<10} {'THREAT':<22} {'RISK':<6} {'STATUS'}")
-    print(f"  {'─'*70}")
 
-    alert_count = 0
-    for i in range(duration):
-        ts = datetime.now().strftime("%H:%M:%S")
+def show_campaigns(df: pd.DataFrame) -> None:
+    section("Threat campaign correlation")
+    suspicious = df[df["predicted_threat"] != "normal"]
+    campaigns = (
+        suspicious.groupby("predicted_threat")
+        .agg(
+            unique_ips=("src_ip", "nunique"),
+            events=("src_ip", "size"),
+            avg_bytes=("bytes_sent", "mean"),
+        )
+        .reset_index()
+    )
+    campaigns = campaigns[campaigns["unique_ips"] >= 3]
+    campaigns = campaigns.sort_values(["unique_ips", "events"], ascending=False)
 
-        # 60% chance of picking a threat IP
-        if random.random() < 0.60 and threats_seen:
-            src_ip = random.choice(threats_seen)
-            # find this IP's most common threat
-            ip_rows = df[df["src_ip"] == src_ip]
-            threat = ip_rows["predicted_label"].mode()[0] if len(ip_rows) > 0 else "port_scan"
-        else:
-            src_ip = random_ip(malicious=False)
-            threat = "normal"
+    if campaigns.empty:
+        status("No campaign candidates met the minimum of three unique source IPs.")
+        return
 
-        score = ip_risk.get(src_ip, {}).get("score", RISK_WEIGHTS.get(threat, 5))
-        dst_port = random.choice([22, 80, 443, 3306, 3389, 8080, 21, 53])
-        color = THREAT_COLORS.get(threat, C.GREEN)
-        rlabel = risk_label(score)
+    table = Table(box=box.ROUNDED, border_style="magenta", title="POTENTIAL CAMPAIGNS")
+    table.add_column("THREAT")
+    table.add_column("UNIQUE IPs", justify="right")
+    table.add_column("EVENTS", justify="right")
+    table.add_column("AVG BYTES SENT", justify="right")
+    for _, row in campaigns.iterrows():
+        table.add_row(
+            str(row["predicted_threat"]).replace("_", " ").upper(),
+            str(row["unique_ips"]),
+            str(row["events"]),
+            f"{row['avg_bytes']:,.0f}",
+        )
+    console.print(table)
+    console.print("[dim]Heuristic grouping only; it does not prove common attacker attribution.[/dim]")
 
-        if threat != "normal":
-            alert_count += 1
-            icon = "🚨" if score >= 70 else "⚠️ "
-        else:
-            icon = "✅"
 
-        threat_display = threat.replace("_", " ").upper()
-        print(f"  {ts:<10} {src_ip:<20} {dst_port:<10} {color}{threat_display:<22}{C.RESET} {score:<6} {icon} {rlabel}")
-        time.sleep(0.4)
+# ------------------------------ REPORTS ----------------------------------
 
-    print(f"\n  {C.BOLD}Session: {duration} events | Alerts fired: {alert_count} | Safe: {duration - alert_count}{C.RESET}\n")
+def export_report(df: pd.DataFrame, accuracy: float) -> None:
+    section("Export intelligence report")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_path = OUTPUT_DIR / f"ctis_analysed_events_{stamp}.csv"
+    txt_path = OUTPUT_DIR / f"ctis_threat_report_{stamp}.txt"
 
-# ══════════════════════════════════════════════════════════════════
-#  MAIN
-# ══════════════════════════════════════════════════════════════════
+    df.to_csv(csv_path, index=False)
 
-def main():
+    threats = df["predicted_threat"].value_counts()
+    lines = [
+        "CYBER THREAT INTELLIGENCE SYSTEM — REPORT",
+        "=" * 48,
+        f"Generated: {datetime.now().isoformat(timespec='seconds')}",
+        "Data source: synthetic demo data or user-supplied CSV",
+        "",
+        "EXECUTIVE SUMMARY",
+        f"Events analysed: {len(df)}",
+        f"Predicted threat events: {(df['predicted_threat'] != 'normal').sum()}",
+        f"Unique source IPs: {df['src_ip'].nunique()}",
+        f"Anomalies flagged: {df['anomaly'].sum()}",
+        f"Events with risk score >= 80: {(df['risk_score'] >= 80).sum()}",
+        f"Random Forest held-out accuracy: {accuracy * 100:.2f}%",
+        "",
+        "THREAT BREAKDOWN",
+    ]
+    lines.extend(f"{name}: {count}" for name, count in threats.items())
+    lines += [
+        "",
+        "TOP HIGH-RISK EVENTS",
+        df.sort_values("risk_score", ascending=False)[
+            ["src_ip", "predicted_threat", "risk_score", "anomaly"]
+        ].head(20).to_string(index=False),
+        "",
+        "LIMITATION",
+        "This is an educational prototype. Validate findings before taking action.",
+        "Synthetic-data accuracy does not establish real-world detection performance.",
+    ]
+    txt_path.write_text("\n".join(lines), encoding="utf-8")
+
+    status(f"CSV exported: {csv_path}")
+    status(f"Report exported: {txt_path}")
+
+
+# ------------------------------ MENU ------------------------------------
+
+def load_data() -> pd.DataFrame:
+    section("Select data source")
+    console.print(" [1] Generate synthetic network telemetry")
+    console.print(" [2] Load labelled network-log CSV")
+    choice = console.input("\n[bold cyan]Select option [1/2]: [/bold cyan]").strip()
+
+    if choice == "2":
+        path = console.input("[cyan]Enter CSV file path: [/cyan]").strip().strip('"')
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        data = pd.read_csv(file_path)
+        status(f"Loaded {len(data):,} rows from {file_path.name}")
+        return data
+
+    count_text = console.input("[cyan]Number of synthetic events [2500]: [/cyan]").strip()
+    count = int(count_text) if count_text else 2500
+    if not 200 <= count <= 50000:
+        raise ValueError("Choose between 200 and 50,000 events.")
+    status(f"Generating {count:,} synthetic network events...")
+    return generate_dataset(count)
+
+
+def main() -> None:
     banner()
-    time.sleep(0.5)
+    console.print(Panel(
+        "[bold white]Welcome to CTIS[/bold white]\n"
+        "An AI-assisted terminal platform for network threat classification,\n"
+        "behavioural anomaly detection, risk scoring and intelligence reporting.",
+        border_style="cyan",
+    ))
 
-    # Step 1: Generate logs
-    print(f"{C.BOLD}[1/6] Ingesting network event logs...{C.RESET}")
-    df = generate_logs(3000)
-    print(f"      {C.GREEN}✓ {len(df):,} log entries loaded{C.RESET}\n")
-    time.sleep(0.3)
+    try:
+        data = load_data()
+        section("AI detection engine")
+        console.print("[dim]Training Random Forest and Isolation Forest models...[/dim]")
+        for _ in track(range(1), description="[cyan]Analysing network telemetry..."):
+            analysed, model, accuracy, y_test, predictions = train_and_analyse(data)
+        status("AI pipeline completed successfully.")
+    except Exception as exc:
+        console.print(f"\n[bold red]ERROR:[/bold red] {exc}")
+        console.print("[yellow]Check the CSV format or install the required dependencies.[/yellow]")
+        return
 
-    # Step 2: Anomaly detection
-    print(f"{C.BOLD}[2/6] Running unsupervised anomaly detection (Isolation Forest)...{C.RESET}")
-    df, n_anomalies = run_anomaly_detection(df)
-    print(f"      {C.YELLOW}✓ {n_anomalies} anomalies flagged ({n_anomalies/len(df)*100:.1f}%){C.RESET}\n")
-    time.sleep(0.3)
+    while True:
+        console.print("\n")
+        console.print(Panel(
+            "[1] Security overview\n"
+            "[2] High-risk IP investigation\n"
+            "[3] Anomaly detection results\n"
+            "[4] Threat campaign correlation\n"
+            "[5] Model evaluation report\n"
+            "[6] Export TXT report and analysed CSV\n"
+            "[7] Exit",
+            title="[bold cyan]CTIS CONTROL PANEL[/bold cyan]",
+            border_style="bright_cyan",
+        ))
+        choice = console.input("[bold cyan]CTIS > [/bold cyan]").strip()
 
-    # Step 3: Train classifier
-    print(f"{C.BOLD}[3/6] Training AI threat classifier (Random Forest)...{C.RESET}")
-    df, acc, report, clf, le_lbl = train_classifier(df)
-    print(f"      {C.GREEN}✓ Model accuracy: {acc*100:.2f}%{C.RESET}\n")
-    time.sleep(0.3)
+        if choice == "1":
+            show_overview(analysed, accuracy)
+            pause()
+        elif choice == "2":
+            show_high_risk(analysed)
+            pause()
+        elif choice == "3":
+            show_anomalies(analysed)
+            pause()
+        elif choice == "4":
+            show_campaigns(analysed)
+            pause()
+        elif choice == "5":
+            section("Random Forest model evaluation")
+            console.print(f"[bold]Held-out accuracy:[/bold] {accuracy * 100:.2f}%")
+            console.print(classification_report(y_test, predictions, zero_division=0))
+            pause()
+        elif choice == "6":
+            export_report(analysed, accuracy)
+            pause()
+        elif choice == "7":
+            console.print(Panel("[bold green]CTIS session terminated. Stay secure![/bold green]", border_style="green"))
+            break
+        else:
+            console.print("[red]Invalid selection. Choose 1–7.[/red]")
 
-    # Step 4: Risk scoring
-    print(f"{C.BOLD}[4/6] Computing IP risk scores...{C.RESET}")
-    ip_risk = compute_ip_risk(df)
-    critical = sum(1 for v in ip_risk.values() if v["score"] >= 80)
-    print(f"      {C.RED}✓ {critical} critical IPs identified out of {len(ip_risk)}{C.RESET}\n")
-    time.sleep(0.3)
-
-    # Step 5: Campaign detection
-    print(f"{C.BOLD}[5/6] Detecting coordinated attack campaigns...{C.RESET}")
-    campaigns = detect_campaigns(df)
-    print(f"      {C.YELLOW}✓ {len(campaigns)} active campaigns detected{C.RESET}\n")
-    time.sleep(0.3)
-
-    # Step 6: Generate TIR
-    print(f"{C.BOLD}[6/6] Generating Threat Intelligence Report...{C.RESET}")
-    tir = generate_tir(df, ip_risk, campaigns, acc, report)
-    time.sleep(0.5)
-    print(f"      {C.GREEN}✓ Report ready{C.RESET}\n")
-
-    # Print TIR
-    print(tir)
-
-    # Save report
-    report_path = "threat_report.txt"
-    with open(report_path, "w") as f:
-        f.write(tir)
-    print(f"{C.GREEN}  [+] Report saved to: {report_path}{C.RESET}\n")
-
-    # Live SOC dashboard
-    input(f"  {C.CYAN}Press ENTER to launch Live SOC Dashboard...{C.RESET}")
-    live_soc_dashboard(df, ip_risk, duration=25)
-
-    print(f"{C.BOLD}{C.GREEN}  ✅ CTIS session complete. Stay secure.{C.RESET}\n")
 
 if __name__ == "__main__":
     main()
+'''
+
+requirements = """numpy>=1.24
+pandas>=2.0
+scikit-learn>=1.3
+rich>=13.7
+"""
+
+p = Path("/mnt/data")
+(p / "ctis.py").write_text(code, encoding="utf-8")
+(p / "requirements.txt").write_text(requirements, encoding="utf-8")
+print("Created ctis.py and requirements.txt")
